@@ -488,10 +488,7 @@ public class SettingsActivity extends Activity {
             body("No other text-to-speech engine was found. Install one (for example Google "
                     + "Speech Services or Vocalizer) and open this screen again.");
         }
-        button("Test configured languages", new View.OnClickListener() {
-            @Override public void onClick(View v) { testConfiguredLanguages(); }
-        });
-
+        // order of the Voices tab: Add Language at the top, then the languages, then Test configured languages at the end
         addLanguageChooser();
 
         langSections.clear();
@@ -516,6 +513,9 @@ public class SettingsActivity extends Activity {
             sec.setVisibility(Prefs.langShown(this, l) ? View.VISIBLE : View.GONE);
             langSections.put(l.code, sec);
         }
+        button("Test configured languages", new View.OnClickListener() {
+            @Override public void onClick(View v) { testConfiguredLanguages(); }
+        });
     }
 
     /** "Add Language" button at the top of Voices: opens its own window with a checkbox per language. */
@@ -577,6 +577,27 @@ public class SettingsActivity extends Activity {
     private TextView customLimitLabel;
 
     private static final int[] LIMIT_PRESETS = {500, 800, 1000, 2000};
+
+    private EditText backCountBox;
+    private Button backCountSave;
+    private TextView backCountLabel;
+
+    /** Shows the number box only for "Characters back" and "Words back". */
+    private void showBackCount(int mode, boolean enabled) {
+        boolean show = mode == ResumeStore.BACK_CHARS || mode == ResumeStore.BACK_WORDS_N;
+        int v = show ? View.VISIBLE : View.GONE;
+        backCountLabel.setVisibility(v);
+        backCountBox.setVisibility(v);
+        backCountSave.setVisibility(v);
+        backCountBox.setEnabled(enabled);
+        backCountSave.setEnabled(enabled);
+        if (show) {
+            boolean chars = mode == ResumeStore.BACK_CHARS;
+            backCountLabel.setText(chars ? "How many characters back (5 to 2000)" : "How many words back (1 to 200)");
+            backCountBox.setHint(chars ? "Characters back" : "Words back");
+            backCountBox.setText(String.valueOf(chars ? Prefs.resumeBackChars(this) : Prefs.resumeBackWords(this)));
+        }
+    }
 
     private void showCustomLimit(boolean show, boolean enabled) {
         int v = show ? View.VISIBLE : View.GONE;
@@ -657,10 +678,41 @@ public class SettingsActivity extends Activity {
 
         // how far back the reading starts again
         final Spinner backSp = labeledSpinner("When reading goes on, start from");
-        fillSpinner(backSp, ResumeStore.BACK_NAMES, Prefs.resumeBackMode(this), new OnPick() {
+        backCountLabel = body("How many");
+        backCountBox = new EditText(this);
+        backCountBox.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        backCountBox.setSingleLine(true);
+        backCountBox.setMinHeight(dp(48));
+        backCountBox.setId(View.generateViewId());
+        backCountLabel.setLabelFor(backCountBox.getId());
+        backCountSave = new Button(this);
+        backCountSave.setAllCaps(false);
+        backCountSave.setMinHeight(dp(48));
+        backCountSave.setText("Save this number");
+        final int[] mode = {Prefs.resumeBackMode(this)};
+        backCountSave.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int val;
+                try { val = Integer.parseInt(backCountBox.getText().toString().trim()); } catch (Throwable t) { val = -1; }
+                boolean chars = mode[0] == ResumeStore.BACK_CHARS;
+                int lo = chars ? 5 : 1, hi = chars ? 2000 : 200;
+                if (val < lo || val > hi) { toast("Enter a number from " + lo + " to " + hi + "."); return; }
+                if (chars) Prefs.setResumeBackChars(SettingsActivity.this, val);
+                else Prefs.setResumeBackWords(SettingsActivity.this, val);
+                String msg = "Reading will go on " + val + (chars ? " characters" : " words") + " back (from the start of a word).";
+                toast(msg);
+                try { v.announceForAccessibility(msg); } catch (Throwable ignored) { }
+            }
+        });
+        root.addView(backCountBox);
+        root.addView(backCountSave);
+        showBackCount(mode[0], box.isChecked());
+        fillSpinner(backSp, ResumeStore.BACK_NAMES, mode[0], new OnPick() {
             @Override public void pick(int pos) {
+                mode[0] = pos;
                 Prefs.setResumeBackMode(SettingsActivity.this, pos);
-                toast("Reading will go on from: " + ResumeStore.BACK_NAMES[Math.max(0, Math.min(3, pos))] + ".");
+                showBackCount(pos, true);
+                toast("Reading will go on from: " + ResumeStore.BACK_NAMES[Math.max(0, Math.min(5, pos))] + ".");
             }
         });
         backSp.setEnabled(box.isChecked());
@@ -683,6 +735,7 @@ public class SettingsActivity extends Activity {
                 limitSp.setEnabled(on);
                 backSp.setEnabled(on);
                 timeSp.setEnabled(on);
+                showBackCount(Prefs.resumeBackMode(SettingsActivity.this), on);
                 showCustomLimit(Prefs.resumeMinChars(SettingsActivity.this) != 500 && Prefs.resumeMinChars(SettingsActivity.this) != 800
                         && Prefs.resumeMinChars(SettingsActivity.this) != 1000 && Prefs.resumeMinChars(SettingsActivity.this) != 2000, on);
                 toast(on ? "Resume reading is on." : "Resume reading is off. Remembered places were forgotten.");

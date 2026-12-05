@@ -117,7 +117,7 @@ final class AboutContent {
                 + "2. Do the same for every language you need. A language with no engine chosen is skipped.\n"
                 + "3. Open the phone Settings, then Text-to-speech output, then Preferred engine, and choose Swift TTS. "
                 + "In Settings, the button Open phone text-to-speech settings in More options takes you there.\n"
-                + "4. To use another language that is not in the list, press Add Language in the Voices tab and tick it.");
+                + "4. The Voices tab has Add Language at the top (tick the languages you need), then the list of your languages, and Test configured languages at the end.");
 
         heading("Automatic Urdu and Arabic switching", 20);
         body("Urdu and Arabic use the same letters, so Swift TTS checks every word. It uses four steps, in this order:\n"
@@ -146,7 +146,9 @@ final class AboutContent {
                 + "Only texts longer than the limit are remembered. Choose the limit in Remember texts longer than: 500, 800 (the default), 1000 or 2000 characters, "
                 + "or Custom, then type your own number (50 to 100000) and press Save custom limit. A shorter text is always read from the start.\n"
                 + "When reading goes on, start from lets you choose how far back it begins: 1 word back, 3 words back, the start of the sentence that was being read "
-                + "(the default, so a text never goes on from the middle of a sentence), or one sentence before that sentence.\n"
+                + "(the default, so a text never goes on from the middle of a sentence), one sentence before that sentence, "
+                + "Characters back or Words back (you type how many; the reading then starts at the beginning of a word, never inside a word). "
+                + "If you heard 95 percent or more of a text, it counts as read to the end, and the next touch starts it again.\n"
                 + "The place is kept only in the phone's memory, for 5 or 10 minutes, as you choose.");
 
         heading("Auto start", 20);
@@ -189,6 +191,11 @@ final class AboutContent {
                 + "All: everything is said, also the dot, comma, colon, question mark and exclamation mark. No pause mark is left in the text.\n"
                 + "The names are said in the language of the voice that reads the text (English, Urdu, Arabic or Hindi; other languages get the English names), "
                 + "so the voice does not change for a symbol. Emoji have their own setting.");
+
+        heading("Pauses", 20);
+        body("Long silences are cut so the reading does not stop between words. The silence at the start and the end of every piece of speech is removed, "
+                + "and a pause inside a piece (at a comma, a full stop or a line break) is shortened to about 60 milliseconds at normal speed and about 40 at fast speed. "
+                + "Empty lines and double spaces are made single before reading. If you want no pause at all for punctuation, use Punctuation and Symbols: None.");
 
         heading("Sound", 20);
         body("The Sound button in the Settings tab opens a window where you can switch on a short bell before items like Read more, links, phone numbers, "

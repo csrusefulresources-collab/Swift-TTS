@@ -1,17 +1,21 @@
 package com.wajeeh.swifttts;
 
 import android.content.Context;
+import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 
 import java.io.File;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,6 +42,7 @@ final class EngineHub {
         String lastKey = "";
         volatile boolean dead;                         // the engine process died or disconnected: make a fresh instance
         int gen = refreshGen;                          // the "Refresh" counter when this instance was made
+        volatile Voice voice;                          // the voice that is sent with every piece (null = the language is used)
         final Map<String, Long> voiceMiss = new HashMap<>();
         Slot(String pkg, String key) { this.pkg = pkg; this.key = key; }
     }
@@ -72,6 +77,37 @@ final class EngineHub {
             done.countDown();
         }
 
+        /** The sound at OUT_RATE, made by a worker thread as soon as the engine is done (so the next piece is ready early). */
+        volatile byte[] result;
+        volatile int maxPauseMs;
+
+        /** Runs on a worker thread: reads the engine's file, trims and shortens silences, converts to OUT_RATE. */
+        void convert() {
+            try {
+                File f = file;
+                if (cancelled || f == null) { ok = false; return; }
+                waitUntilWritten(f);
+                int[] info = new int[4];
+                byte[] pcm = Audio.wavToPcm(f, true, info, maxPauseMs);
+                if (pcm == null) {
+                    problem = "bad or empty WAV file";
+                    DebugLog.add("BAD WAV " + label + " engine=" + engine);
+                    ok = false;
+                } else {
+                    srcRate = info[0];
+                    srcBits = info[2];
+                    srcMs = info[3];
+                    result = pcm;
+                }
+            } catch (Throwable t) {
+                problem = "convert error " + t;
+                ok = false;
+            } finally {
+                cleanup();
+                done.countDown();
+            }
+        }
+
         /** Waits for the engine; returns PCM at OUT_RATE, or null if the piece failed. */
         byte[] await(SwitcherService owner) {
             long end = System.currentTimeMillis() + timeoutMs;
@@ -89,24 +125,12 @@ final class EngineHub {
                 cancel();
                 return null;
             }
-            File f = file;
-            if (!ok || f == null) {
+            byte[] pcm = result;
+            if (!ok || pcm == null) {
                 if (problem.isEmpty()) problem = "engine reported an error";
                 DebugLog.add("piece failed: " + label + " engine=" + engine + " (" + problem + ")");
                 cleanup();
                 return null;
-            }
-            waitUntilWritten(f);
-            int[] info = new int[4];
-            byte[] pcm = Audio.wavToPcm(f, true, info);
-            cleanup();
-            if (pcm == null) {
-                problem = "bad or empty WAV file";
-                DebugLog.add("BAD WAV " + label + " engine=" + engine);
-            } else {
-                srcRate = info[0];
-                srcBits = info[2];
-                srcMs = info[3];
             }
             return pcm;
         }
@@ -304,11 +328,24 @@ final class EngineHub {
         }
     }
 
+    /** One worker thread turns the engines' WAV files into PCM as soon as an engine is done with a piece. */
+    private static final ExecutorService CONVERT = Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "sw-convert");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
     private void finish(Slot s, String id, boolean ok) {
-        Job j = s.jobs.remove(id);
-        if (j != null) {
-            j.ok = ok && !j.cancelled;
-            j.done.countDown();
+        final Job j = s.jobs.remove(id);
+        if (j == null) return;
+        j.ok = ok && !j.cancelled;
+        if (!j.ok) { j.done.countDown(); return; }
+        try {
+            CONVERT.execute(new Runnable() { @Override public void run() { j.convert(); } });
+        } catch (Throwable t) {
+            j.convert();     // the worker is not available: do it here
         }
     }
 
@@ -325,6 +362,43 @@ final class EngineHub {
         }
     }
 
+    /** The voice (and its language) that is sent with EVERY piece, so a piece never depends on what another language loaded last. */
+    private Bundle voiceParams(Slot s) {
+        Voice v = s.voice;
+        if (v == null) return null;
+        try {
+            Bundle b = new Bundle();
+            b.putString("voiceName", v.getName());
+            Locale l = v.getLocale();
+            if (l != null) {
+                try {
+                    b.putString("language", l.getISO3Language());
+                    String c = l.getISO3Country();
+                    if (c != null && !c.isEmpty()) b.putString("country", c);
+                    String vr = l.getVariant();
+                    if (vr != null && !vr.isEmpty()) b.putString("variant", vr);
+                } catch (Throwable ignored) { }
+            }
+            return b;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final java.util.regex.Pattern VOICE_LOCALE_PAREN = java.util.regex.Pattern.compile("\\(([a-zA-Z]{2,3})-([a-zA-Z]{2})\\b");
+    private static final java.util.regex.Pattern VOICE_LOCALE_LEAD = java.util.regex.Pattern.compile("^([a-zA-Z]{2,3})[-_]([a-zA-Z]{2})\\b");
+
+    /** The locale that a voice name tells ("... (ur-PK, AsadNeural)" or "en-us-x-tpd-network"), or null. */
+    static Locale localeOfVoiceName(String name) {
+        if (name == null) return null;
+        java.util.regex.Matcher m = VOICE_LOCALE_PAREN.matcher(name);
+        if (!m.find()) {
+            m = VOICE_LOCALE_LEAD.matcher(name);
+            if (!m.find()) return null;
+        }
+        return new Locale(m.group(1).toLowerCase(Locale.ROOT), m.group(2).toUpperCase(Locale.ROOT));
+    }
+
     private boolean apply(Slot s, Lang lang) {
         TextToSpeech t = s.tts;
         String voiceName = Prefs.voice(ctx, lang);
@@ -334,28 +408,38 @@ final class EngineHub {
         boolean pair = sharedUrAr(lang);
         if (key.equals(s.lastKey) && (!pair || key.equals(pkgLoaded.get(s.pkg)))) return true;
         try {
-            boolean fellBack = false;
             if (!voiceName.isEmpty()) {
-                // Right after the phone starts an engine may not list its voices yet, so wait a little for the saved one.
-                Voice v = findVoiceWaiting(s, voiceName);
+                // The saved voice. If the engine does not list it yet (an online engine just started), the voice is built from its
+                // name (the language is in the name): the engine itself decides if it can speak with it. No long waiting.
+                Voice v = findVoiceQuick(s, voiceName);
+                if (v == null) {
+                    Locale vl = localeOfVoiceName(voiceName);
+                    if (vl != null) v = new Voice(voiceName, vl, Voice.QUALITY_VERY_HIGH, Voice.LATENCY_NORMAL, true, null);
+                }
                 if (v != null) {
-                    for (int i = 0; i < 3; i++) {
+                    s.voice = v;
+                    for (int i = 0; i < 2; i++) {
                         if (t.setVoice(v) == TextToSpeech.SUCCESS) {
                             s.lastKey = key;
                             pkgLoaded.put(s.pkg, key);
                             return true;
                         }
-                        try { Thread.sleep(400); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                        try { Thread.sleep(120L * (i + 1)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
                     }
+                    // The engine does not take the voice now (busy, or just stopped). The piece is NOT skipped and the language is
+                    // NOT guessed (that loaded the wrong voice): the voice is sent with the piece, and the next piece tries again.
+                    DebugLog.add("voice " + voiceName + " was not accepted by " + s.pkg + " now, it is sent with the piece");
+                    s.lastKey = "";
+                    return true;
                 }
-                DebugLog.add("saved voice " + voiceName + " not usable on " + s.pkg + ", using language (will try the saved voice again next time)");
-                fellBack = true;
+                DebugLog.add("saved voice " + voiceName + " is not known to " + s.pkg + ", using the language");
             }
-            // No voice chosen for this language (the voice field is empty): the engine's own voice for the language is used.
+            // No voice chosen for this language (or the voice is unknown): the engine's own voice for the language is used.
+            s.voice = null;
             int r = t.setLanguage(lang.locale);
             if (r < TextToSpeech.LANG_AVAILABLE && lang.locale.getCountry() != null && !lang.locale.getCountry().isEmpty()) {
                 // The engine does not know the country variant (for example zh-CN): try the bare language (zh).
-                int r2 = t.setLanguage(new java.util.Locale(lang.locale.getLanguage()));
+                int r2 = t.setLanguage(new Locale(lang.locale.getLanguage()));
                 if (r2 >= TextToSpeech.LANG_AVAILABLE) r = r2;
             }
             if (r < TextToSpeech.LANG_AVAILABLE) {
@@ -363,8 +447,7 @@ final class EngineHub {
                 s.lastKey = "";
                 return false;
             }
-            // A fallback is not remembered: the saved voice is looked for again with the next piece of text.
-            s.lastKey = fellBack ? "" : key;
+            s.lastKey = voiceName.isEmpty() ? key : "";
             pkgLoaded.put(s.pkg, key);
             return true;
         } catch (Throwable e) {
@@ -372,6 +455,23 @@ final class EngineHub {
             s.lastKey = "";
             return false;
         }
+    }
+
+    /** The saved voice from the cache or the engine's list; if it is not there, waits at most 0.6 s (and not again for 20 s). */
+    private Voice findVoiceQuick(Slot s, String name) {
+        Voice v = null;
+        try { v = findVoice(s, name); } catch (Throwable ignored) { }
+        if (v != null) { s.voiceMiss.remove(name); return v; }
+        long now = System.currentTimeMillis();
+        Long last = s.voiceMiss.get(name);
+        if (last != null && now - last < 20000L) return null;
+        long end = now + 600L;
+        while (v == null && System.currentTimeMillis() < end) {
+            try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            try { v = findVoice(s, name); } catch (Throwable ignored) { }
+        }
+        if (v != null) s.voiceMiss.remove(name); else s.voiceMiss.put(name, System.currentTimeMillis());
+        return v;
     }
 
     /** Looks for the saved voice; if the engine does not list it yet, waits up to 5 seconds (not again for a minute after a miss). */
@@ -415,6 +515,7 @@ final class EngineHub {
             pkg = Prefs.engine(ctx, lang);
             job.engine = pkg;
             job.voice = Prefs.voice(ctx, lang);
+            job.maxPauseMs = Audio.maxPauseMsFor(rate);
         } catch (Throwable e) {
             job.fail("exception " + e);
             return job;
@@ -437,7 +538,7 @@ final class EngineHub {
                     s.tts.setSpeechRate(rate);
                     s.tts.setPitch(pitch);
                     s.jobs.put(id, job);
-                    int r = s.tts.synthesizeToFile(text, null, out, id);
+                    int r = s.tts.synthesizeToFile(text, voiceParams(s), out, id);
                     if (r != TextToSpeech.SUCCESS) {
                         s.jobs.remove(id);
                         s.dead = true;

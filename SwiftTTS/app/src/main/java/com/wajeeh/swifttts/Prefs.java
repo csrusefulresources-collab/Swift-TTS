@@ -168,12 +168,30 @@ final class Prefs {
 
     /** How far back a resumed reading starts (ResumeStore.BACK_*): by default the start of the sentence that was being read. */
     static int resumeBackMode(Context c) {
-        try { return Math.max(0, Math.min(3, sp(c).getInt("resume.back", ResumeStore.BACK_SENT_START))); }
+        try { return Math.max(0, Math.min(5, sp(c).getInt("resume.back", ResumeStore.BACK_SENT_START))); }
         catch (Throwable t) { return ResumeStore.BACK_SENT_START; }
     }
 
     static void setResumeBackMode(Context c, int mode) {
-        sp(c).edit().putInt("resume.back", Math.max(0, Math.min(3, mode))).apply();
+        sp(c).edit().putInt("resume.back", Math.max(0, Math.min(5, mode))).apply();
+    }
+
+    /** "Characters back" of the resume offset (5 to 2000, 50 by default). */
+    static int resumeBackChars(Context c) {
+        try { return Math.max(5, Math.min(2000, sp(c).getInt("resume.backchars", 50))); } catch (Throwable t) { return 50; }
+    }
+
+    static void setResumeBackChars(Context c, int v) {
+        sp(c).edit().putInt("resume.backchars", Math.max(5, Math.min(2000, v))).apply();
+    }
+
+    /** "Words back" of the resume offset (1 to 200, 5 by default). */
+    static int resumeBackWords(Context c) {
+        try { return Math.max(1, Math.min(200, sp(c).getInt("resume.backwords", 5))); } catch (Throwable t) { return 5; }
+    }
+
+    static void setResumeBackWords(Context c, int v) {
+        sp(c).edit().putInt("resume.backwords", Math.max(1, Math.min(200, v))).apply();
     }
 
     /** "Safe Urdu / Arabic switching" for an engine app that is used for both languages. On by default. */

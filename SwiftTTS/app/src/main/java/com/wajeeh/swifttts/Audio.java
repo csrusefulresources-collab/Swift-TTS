@@ -61,7 +61,7 @@ final class Audio {
      * Returns null if the file is unusable, an empty array if it holds only silence.
      */
     static byte[] wavToPcm(File f, boolean trimSilence) {
-        return wavToPcm(f, trimSilence, null);
+        return wavToPcm(f, trimSilence, null, 0);
     }
 
     /**
@@ -69,6 +69,23 @@ final class Audio {
      * info[0] = sample rate in Hz, info[1] = channels, info[2] = bits per sample, info[3] = length of the sound in ms.
      */
     static byte[] wavToPcm(File f, boolean trimSilence, int[] info) {
+        return wavToPcm(f, trimSilence, info, 0);
+    }
+
+    /**
+     * The longest pause (in ms) that may stay INSIDE a piece for the speech rate `rate` (1.0 = normal; the speed boost is
+     * already in it). The faster the speech, the shorter the pauses: about 60 ms at normal speed and 40 ms at fast speed.
+     */
+    static int maxPauseMsFor(float rate) {
+        float r = Math.max(1f, rate);
+        return Math.max(40, Math.min(60, Math.round(110f / r)));
+    }
+
+    /**
+     * Same, with a limit for pauses inside the piece: a silence longer than maxPauseMs (an engine's long pause at a comma,
+     * a full stop or a line break) is cut down to maxPauseMs. 0 = do not touch the pauses.
+     */
+    static byte[] wavToPcm(File f, boolean trimSilence, int[] info, int maxPauseMs) {
         byte[] b = readAll(f);
         if (b == null || b.length < 44 || !tag(b, 0, "RIFF") || !tag(b, 8, "WAVE")) return null;
 
@@ -112,16 +129,25 @@ final class Audio {
 
         int start = 0, end = frames;
         if (trimSilence) {
-            // Only real silence is cut. A low threshold and a longer tail keep the soft start and the fading end of
-            // sounds like s / sh / f, so the first and last letters of a piece are not clipped.
-            int thr = 48;
+            // Silence at the start and the end of a piece is cut hard, because it adds up to a long gap every time the voice
+            // or the engine changes. The threshold follows the loudness of the piece (about 1.2 % of its peak), so a quiet
+            // engine and a loud one are cut alike; a short margin and a short fade keep the soft start of sounds like s, sh
+            // and f and the boundary falls on a zero crossing, so there is no click.
+            int peak = 1;
+            for (int i = 0; i < frames; i++) { int a = Math.abs(mono[i]); if (a > peak) peak = a; }
+            int thr = Math.max(32, peak * 12 / 1000);
             while (start < frames && Math.abs(mono[start]) <= thr) start++;
             if (start >= frames) return new byte[0];
             while (end > start && Math.abs(mono[end - 1]) <= thr) end--;
-            int marginLead = rate / 50;       // keep 20 ms before the sound
-            int marginTail = rate * 3 / 100;  // keep 30 ms after the sound
-            start = Math.max(0, start - marginLead);
-            end = Math.min(frames, end + marginTail);
+            int marginLead = Math.max(1, rate * 8 / 1000);    // keep 8 ms before the sound
+            int marginTail = Math.max(1, rate * 12 / 1000);   // keep 12 ms after the sound
+            start = zeroCrossingNear(mono, Math.max(0, start - marginLead), rate / 500, true);
+            end = zeroCrossingNear(mono, Math.min(frames, end + marginTail), rate / 500, false);
+            if (maxPauseMs > 0 && end - start > rate / 5) {
+                // long pauses INSIDE the piece (comma, full stop, line break) are cut down to maxPauseMs
+                short[] cut = shortenPauses(mono, start, end, rate, maxPauseMs, thr);
+                if (cut != null) { mono = cut; start = 0; end = cut.length; frames = cut.length; }
+            }
         }
         int n = end - start;
         if (n <= 0) return new byte[0];
@@ -140,6 +166,74 @@ final class Audio {
             bytes[2 * i + 1] = (byte) ((out[i] >> 8) & 0xFF);
         }
         return bytes;
+    }
+
+    /** The sample nearest to `pos` (within +-range samples) where the signal crosses zero; `pos` itself if there is none. */
+    private static int zeroCrossingNear(short[] x, int pos, int range, boolean forward) {
+        int n = x.length;
+        pos = Math.max(0, Math.min(n - 1, pos));
+        for (int d = 0; d <= range; d++) {
+            int a = forward ? pos + d : pos - d;       // look into the sound first, then outwards
+            if (a > 0 && a < n && ((x[a - 1] < 0) != (x[a] < 0))) return a;
+        }
+        for (int d = 1; d <= range; d++) {
+            int a = forward ? pos - d : pos + d;
+            if (a > 0 && a < n && ((x[a - 1] < 0) != (x[a] < 0))) return a;
+        }
+        return pos;
+    }
+
+    /**
+     * Cuts every silence inside x[start..end) that is longer than maxPauseMs down to maxPauseMs. A silence is a run of 4 ms
+     * blocks whose loudest sample is not above thr. Half of the allowed pause is kept on each side of the cut; both halves are
+     * silence, so the joint cannot click. Returns null if nothing was cut.
+     */
+    static short[] shortenPauses(short[] x, int start, int end, int rate, int maxPauseMs, int thr) {
+        final int block = Math.max(8, rate * 4 / 1000);
+        final int maxPause = rate * maxPauseMs / 1000;
+        final int minRun = maxPause + rate * 10 / 1000;     // a pause only a little longer than allowed is left alone
+        short[] out = new short[end - start];
+        int o = 0, i = start;
+        boolean cutAny = false;
+        while (i < end) {
+            int j = i;
+            // find the next silent run
+            while (j < end) {
+                int e = Math.min(end, j + block);
+                int m = 0;
+                for (int k = j; k < e; k++) { int a = Math.abs(x[k]); if (a > m) m = a; }
+                if (m <= thr) break;
+                j = e;
+            }
+            // copy the sound before the silence
+            System.arraycopy(x, i, out, o, j - i);
+            o += j - i;
+            if (j >= end) break;
+            int r = j;
+            while (r < end) {
+                int e = Math.min(end, r + block);
+                int m = 0;
+                for (int k = r; k < e; k++) { int a = Math.abs(x[k]); if (a > m) m = a; }
+                if (m > thr) break;
+                r = e;
+            }
+            int len = r - j;
+            if (len > minRun && r < end) {
+                int keep = maxPause / 2;
+                System.arraycopy(x, j, out, o, keep);                 // first half of the allowed pause
+                o += keep;
+                System.arraycopy(x, r - keep, out, o, keep);          // last half
+                // both halves are silence (not above thr), so the joint cannot click
+                o += keep;
+                cutAny = true;
+            } else {
+                System.arraycopy(x, j, out, o, len);
+                o += len;
+            }
+            i = r;
+        }
+        if (!cutAny) return null;
+        return java.util.Arrays.copyOf(out, o);
     }
 
     // ---------------- sample rate conversion (windowed sinc) ----------------

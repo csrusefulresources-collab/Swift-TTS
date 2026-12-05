@@ -11,9 +11,9 @@ USE:
 2. Phone Settings > Text-to-speech output > Preferred engine > Swift TTS.
 
 Updating: builds of Swift TTS are signed with one fixed key (app/smartswitcher.jks, the file keeps its old name on purpose), so every later build of
-Swift TTS installs over the earlier Swift TTS and the saved settings stay. (Version 3.11 itself is a NEW app id, see below.) Every update has a higher versionCode in app/build.gradle (this one: 2026113001,
-version 3.11). The version is shown at the top of the app. See CHANGELOG.txt for what changed.
+Swift TTS installs over the earlier Swift TTS and the saved settings stay. (Version 3.11 itself is a NEW app id, see below.) Every update has a higher versionCode in app/build.gradle (this one: 2026120101,
+version 3.12). The version is shown at the top of the app. See CHANGELOG.txt for what changed.
 
-NEW APP ID (version 3.11): the package name is now com.wajeeh.swifttts (it was com.wajeeh.smartswitcher). The phone sees Swift TTS as a NEW app:
+NEW APP ID (version 3.12): the package name is now com.wajeeh.swifttts (it was com.wajeeh.smartswitcher). The phone sees Swift TTS as a NEW app:
 it installs next to the old one, it does not update it, and the settings and the Word Voice Rules of the old app are not copied (export the rules
 in the old app first and import them in Swift TTS). Choose Swift TTS as the preferred engine in the phone settings, then remove the old app.

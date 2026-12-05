@@ -530,8 +530,27 @@ final class ScriptRouter {
             if (take) { lab[i] = 'A'; strong[i] = true; }
         }
 
-        // The decision is made sentence by sentence in both modes. The combo box (defaultArabic) only decides a sentence
-        // in which no word has any evidence at all; words that cannot be told apart follow the words around them.
+        // 1. The whole text. If it has at least two surely Arabic words (diacritics, Arabic-only letters or Arabic vocabulary)
+        //    and not one surely Urdu word (a letter that only Urdu has), it is an Arabic text (a verse, a hadith, a line of a
+        //    book): the words that both languages use, and the Urdu-form letters of Indo-Pak Arabic, belong to it. A word
+        //    between Arabic words is never given to the Urdu voice. (Word Voice Rules still win.)
+        int sureUrdu = 0, strongAr = 0;
+        for (int i = 0; i < n; i++) {
+            if (fixed != null && fixed[i] != null) continue;
+            if (lab[i] == 'U' && !weakU[i]) sureUrdu++;
+            else if (lab[i] == 'A' && strong[i]) strongAr++;
+        }
+        if (sureUrdu == 0 && strongAr >= 2) {
+            for (int i = 0; i < n; i++) {
+                if (fixed != null && fixed[i] != null) continue;
+                if (lab[i] == 'U' || lab[i] == 'N' || lab[i] == 'S') lab[i] = 'A';
+            }
+        }
+
+        // 2. Sentence by sentence. A sentence with a sign of its language is decided by its own words. A sentence without
+        //    any sign (only words that both languages use, a number, a verse mark) takes the language of the sentence
+        //    next to it; the combo box (defaultArabic) decides only when there is no sentence with a sign at all.
+        java.util.ArrayList<int[]> sents = new java.util.ArrayList<>();
         int sStart = 0;
         while (sStart < n) {
             int e = sStart;
@@ -540,9 +559,26 @@ final class ScriptRouter {
                 e++;
                 if (endHere) break;
             }
-            if (defaultArabic) resolveArabicSentence(lab, sStart, e);
-            else resolveUrduSentence(lab, strong, sStart, e);
+            sents.add(new int[]{sStart, e});
             sStart = e;
+        }
+        boolean[] undecided = new boolean[sents.size()];
+        for (int k = 0; k < sents.size(); k++) {
+            int[] r = sents.get(k);
+            boolean sign = false;
+            for (int i = r[0]; i < r[1]; i++) if (lab[i] == 'U' || lab[i] == 'A' || lab[i] == 'S') { sign = true; break; }
+            if (!sign) { undecided[k] = true; continue; }
+            if (defaultArabic) resolveArabicSentence(lab, r[0], r[1]);
+            else resolveUrduSentence(lab, strong, r[0], r[1]);
+        }
+        for (int k = 0; k < sents.size(); k++) {
+            if (!undecided[k]) continue;
+            char pick = 0;
+            for (int q = k - 1; q >= 0 && pick == 0; q--) if (!undecided[q]) pick = majority(lab, sents.get(q));
+            for (int q = k + 1; q < sents.size() && pick == 0; q++) if (!undecided[q]) pick = majority(lab, sents.get(q));
+            if (pick == 0) pick = defaultArabic ? 'A' : 'U';
+            int[] r = sents.get(k);
+            for (int i = r[0]; i < r[1]; i++) lab[i] = pick;
         }
         Lang[] fl = new Lang[n];
         for (int i = 0; i < n; i++) {
@@ -574,6 +610,16 @@ final class ScriptRouter {
         if (end == 0) return false;
         char c = tok.charAt(end - 1);
         return c == '.' || c == '!' || c == '?' || c == '\u06D4' || c == '\u061F';
+    }
+
+    /** The language of an already decided sentence: 'A' or 'U' by its words, 0 if it is a tie. */
+    private static char majority(char[] lab, int[] r) {
+        int a = 0, u = 0;
+        for (int i = r[0]; i < r[1]; i++) {
+            if (lab[i] == 'A') a++;
+            else if (lab[i] == 'U') u++;
+        }
+        return a > u ? 'A' : (u > a ? 'U' : (char) 0);
     }
 
     /**

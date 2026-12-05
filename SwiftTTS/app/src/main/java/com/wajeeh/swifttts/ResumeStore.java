@@ -29,11 +29,15 @@ final class ResumeStore {
     static final int BACK_WORDS3 = 1;       // three words back
     static final int BACK_SENT_START = 2;   // the start of the sentence that was being read
     static final int BACK_SENT_PREV = 3;    // one whole sentence before that sentence
+    static final int BACK_CHARS = 4;        // a number of characters back that you choose (then the start of that word)
+    static final int BACK_WORDS_N = 5;      // a number of words back that you choose
     static final String[] BACK_NAMES = {
             "1 word back",
             "3 words back",
             "Start of the current sentence",
-            "One sentence before the current sentence"
+            "One sentence before the current sentence",
+            "Characters back (you choose how many)",
+            "Words back (you choose how many)"
     };
 
     /** Only texts of MORE than this many characters are remembered (a shorter text is always read again from its start). */
@@ -106,6 +110,21 @@ final class ResumeStore {
         } catch (Throwable e) {
             return t.hashCode() + ":" + t.length();
         }
+    }
+
+    /** True if 95 % or more of the whole sound had been played at time t (only known when every piece was given to the player). */
+    private static boolean nearlyFinished(long[] start, long[] end, int idx, long t) {
+        if (start == null || idx < 0) return false;
+        long total = 0, played = 0;
+        for (int i = 0; i < end.length; i++) {
+            if (end[i] < 0 || start[i] < 0) return false;
+            long d = end[i] - start[i];
+            if (d <= 0) continue;
+            total += d;
+            if (i < idx) played += d;
+            else if (i == idx && t > start[i]) played += Math.min(d, t - start[i]);
+        }
+        return total > 0 && played * 100L >= total * 95L;
     }
 
     /** First piece that was not completely played at time t, or -1 if all were played. */
@@ -223,6 +242,11 @@ final class ResumeStore {
      * stops at the start of the piece (word modes). Returns piece idx, character 0 if nothing is cut.
      */
     static Cut cut(List<String> texts, int idx, float frac, int mode) {
+        return cut(texts, idx, frac, mode, 50, 5);
+    }
+
+    /** The same; `chars` is used by BACK_CHARS and `words` by BACK_WORDS_N. */
+    static Cut cut(List<String> texts, int idx, float frac, int mode, int chars, int words) {
         if (idx < 0 || idx >= texts.size()) return new Cut(Math.max(0, Math.min(idx, texts.size() - 1)), 0);
         String text = texts.get(idx);
         if (frac <= 0.03f || lettersFrom(text, 0) < 4) return new Cut(idx, 0);
@@ -232,6 +256,15 @@ final class ResumeStore {
         switch (mode) {
             case BACK_WORDS3:
                 c = hasSpaces ? wordsBack(text, p, 3) : Math.max(0, p - 6);
+                break;
+            case BACK_CHARS: {
+                // exactly that many characters back, then to the start of the word (a reading never starts inside a word)
+                int q = Math.max(0, p - Math.max(1, chars));
+                c = hasSpaces ? wordStart(text, q) : q;
+                break;
+            }
+            case BACK_WORDS_N:
+                c = hasSpaces ? wordsBack(text, p, Math.max(1, words)) : Math.max(0, p - 2 * Math.max(1, words));
                 break;
             case BACK_SENT_START:
             case BACK_SENT_PREV: {
@@ -319,6 +352,9 @@ final class ResumeStore {
         e.completed = idx < 0;
         e.end = end;
         e.start = start;
+        if (!e.completed && startIdx == 0 && baseFrac == 0f && nearlyFinished(start, end, idx, t)) {
+            e.completed = true;      // 95 % or more was heard: the text counts as read to the end (the next touch starts again)
+        }
         if (!e.completed && stopN != 0 && idx == 0) {
             float frac = absFrac(localFrac(start, end, 0, t), 0, startIdx, baseFrac);
             if (frac < MIN_HEARD_FRAC) {

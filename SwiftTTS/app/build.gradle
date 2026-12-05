@@ -10,8 +10,8 @@ android {
         applicationId "com.wajeeh.swifttts"
         minSdk 24
         targetSdk 34
-        versionCode 2026113001
-        versionName "3.11"
+        versionCode 2026120101
+        versionName "3.12"
     }
 
     signingConfigs {

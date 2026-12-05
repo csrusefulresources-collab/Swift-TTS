@@ -1,5 +1,43 @@
 Swift TTS - what's new
 
+Version 3.12 (build 2026120101)
+Built from the test logs of 3.11 (Xiaomi 23106RN0DA, Android 15, speed boost x3.9, MS TTS + Eloquence) and the recorded feedback.
+Pauses and silences (long text, many paragraphs, language switches):
+- The silence at the start and the end of every piece is cut harder. The limit now follows the loudness of the piece (about 1.2 % of its peak), the margin kept
+  is 8 ms before and 12 ms after (it was 20 and 30 ms), and the cut falls on a zero crossing, so there is no click. A soft start (s, sh, f) is kept (tested).
+- A silence INSIDE a piece (comma, full stop, line break, an engine's own pause) is cut down to a short pause: 60 ms at normal speed, 40 ms at the fast
+  speed boost (x3.9). A pause only a little longer than allowed is left alone. Example in the test: a 250 ms pause becomes about 60 ms.
+- Empty lines, spaces between line breaks, double spaces and tabs are made clean before reading: any number of line breaks in a row is ONE line break,
+  so an empty line does not add one more pause on top of the line break before it. The words and the punctuation are not changed.
+- The next piece is made ready earlier: the WAV file of an engine is read, trimmed and converted to 48000 Hz by a worker thread the moment the engine is done,
+  not later by the reading service. While piece 1 plays, piece 2 (up to 5 pieces) is already made and converted, also when the engines change (MS TTS <-> Eloquence).
+MS TTS (dev.msvoice.tts): "language not available (code -2)", the freeze of 1.2 s and the lost piece:
+- Cause (from the log): the engine did not accept setVoice for a moment (busy / just stopped), the app tried 3 times with sleeps of 0.4 s, then guessed the language
+  ("ur"), which the engine refused with code -2, and the piece was thrown away.
+- Now: the voice is sent WITH EVERY PIECE (voice name and its language), so a piece does not depend on a voice change that failed. If the engine does not list the saved
+  voice yet (an online engine just started), the voice is built from its name (the language is in the name: "(ur-PK, AsadNeural)" gives Urdu Pakistan) instead of waiting.
+  At most 0.6 s are waited (not again for 20 s), 2 tries of 0.12 / 0.24 s. A piece is no longer skipped because of this; the language is no longer guessed when a voice is chosen.
+Asad (Urdu) reading inside an Arabic text:
+- A text that has at least two surely Arabic words (diacritics, Arabic-only letters, Arabic words) and not one surely Urdu word is ONE Arabic text: the words that both
+  languages use and the Urdu-form letters of Indo-Pak Arabic (the "undecided" words) go to the Arabic voice. (Word Voice Rules still win.)
+- A sentence that has no sign at all (a verse number, "الم", a shared word) takes the language of the sentence next to it, not the combo box; the combo box decides
+  only when no sentence has a sign.
+- Safe Urdu and Arabic switching (3.11) stays: both voices on one engine app are loaded in turn. If the engine app still chooses the voice by itself, use two engine apps.
+Rapid requests and "buffer error: callback.start was refused":
+- Cause: the stop was a single flag that every new request reset. A stop that belonged to the request before could be wiped by the new request (or the new request
+  stopped by an old stop). Now a stop is COUNTED, and a request is stopped only if the counter changed after it began.
+- A refused start() means the system had already stopped that request (new text came first). That is now a normal stop: nothing is spoken, the audio pipeline is not
+  touched, and the log says "was stopped before it began". It is no longer called an error.
+Resume reading and Auto start:
+- New offsets: "Characters back" and "Words back" (you type how many). The reading starts at the beginning of a word, never inside a word.
+  The list is now: 1 word back, 3 words back, Start of the current sentence (default), One sentence before the current sentence, Characters back, Words back.
+- If 95 % or more of a text was heard, it counts as read to the end: the next touch starts it again (this was the "goes on from the middle of the sentence before" case).
+- Every touch is counted at once (since 3.11). The log now says when a text is NOT remembered because it is shorter than the limit
+  ("resume: this text has N characters; only texts of more than L are remembered"), so you can see why a short text starts from the beginning. Lower the limit with Custom.
+Voices tab:
+- The order is now: Add Language, the list of your languages, and Test configured languages at the end.
+Not changed: the package is com.wajeeh.swifttts (3.11), speech rate defaults, sounds, phone numbers.
+
 Version 3.11 (build 2026113001)
 NEW APP ID: the package name is now com.wajeeh.swifttts (it was com.wajeeh.smartswitcher). The phone treats it as a NEW app: it is installed next to the old
 Smart Switcher, it is not an update, and the old settings and rules are not copied. Export the Word Voice Rules in the old app and import them in Swift TTS.

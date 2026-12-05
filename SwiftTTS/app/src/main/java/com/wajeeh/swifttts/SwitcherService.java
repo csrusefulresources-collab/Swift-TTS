@@ -32,12 +32,17 @@ public class SwitcherService extends TextToSpeechService {
     private static final double SHORT_FIRST_SEC = 1.2;
 
     private EngineHub hub;
-    private volatile boolean stopRequested;
+    // A stop is counted, not remembered as a flag: a request is "stopped" when the counter changed since the request began.
+    // A flag that every new request reset could be wiped by a stop that belonged to the request before (rapid requests).
+    private final java.util.concurrent.atomic.AtomicInteger stopCount = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile int stopBase;
     private volatile long stopNanos;
     private volatile String curLang = "eng";
     private volatile String curCountry = "USA";
 
-    boolean isStopRequested() { return stopRequested; }
+    boolean isStopRequested() { return stopped(); }
+
+    private boolean stopped() { return stopCount.get() != stopBase; }
 
     @Override
     public void onCreate() {
@@ -123,10 +128,37 @@ public class SwitcherService extends TextToSpeechService {
     @Override
     protected void onStop() {
         stopNanos = ResumeStore.now();
-        stopRequested = true;
+        stopCount.incrementAndGet();
     }
 
     // ---------------- synthesis ----------------
+
+    /**
+     * Makes the breaks of a text clean before it is read: spaces and tabs in a row become one space, and any number of line
+     * breaks in a row (empty lines, spaces between them) become ONE line break. So an empty line does not add one more pause
+     * on top of the pause of the line break before it. A text keeps its words and punctuation exactly.
+     */
+    static String normalizeBreaks(String t) {
+        StringBuilder sb = new StringBuilder(t.length());
+        int i = 0, n = t.length();
+        while (i < n) {
+            char c = t.charAt(i);
+            if (Character.isWhitespace(c) || c == '\u00A0' || c == '\u200B') {
+                boolean nl = false;
+                while (i < n) {
+                    char d = t.charAt(i);
+                    if (d == '\n' || d == '\r' || d == '\u2028' || d == '\u2029' || d == '\u0085') nl = true;
+                    else if (!(Character.isWhitespace(d) || d == '\u00A0' || d == '\u200B')) break;
+                    i++;
+                }
+                if (sb.length() > 0 && i < n) sb.append(nl ? '\n' : ' ');
+            } else {
+                sb.append(c);
+                i++;
+            }
+        }
+        return sb.toString();
+    }
 
     private static final class Piece {
         final Lang lang;
@@ -157,16 +189,21 @@ public class SwitcherService extends TextToSpeechService {
     }
 
     private void synthesize(SynthesisRequest request, SynthesisCallback callback) {
-        stopRequested = false;
+        stopBase = stopCount.get();      // a stop after this point belongs to THIS request
         stopNanos = 0;
         CharSequence cs = request.getCharSequenceText();
         String text = cs != null ? cs.toString() : request.getText();
 
-        if (callback.start(Audio.OUT_RATE, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
-            DebugLog.add("buffer error: callback.start(" + Audio.OUT_RATE + " Hz) was refused");
+        // start() is refused when the system has already stopped this request (new text came first). That is a normal
+        // stop, not an error: nothing is spoken, the audio pipeline is not touched, and the next request begins clean.
+        int started = callback.start(Audio.OUT_RATE, AudioFormat.ENCODING_PCM_16BIT, 1);
+        if (started != TextToSpeech.SUCCESS) {
+            DebugLog.add("request " + (text == null ? 0 : text.length()) + " chars was stopped before it began (new text came first)");
             return;
         }
         if (text == null || text.trim().isEmpty()) { callback.done(); return; }
+        text = normalizeBreaks(text);
+        if (text.isEmpty()) { callback.done(); return; }
 
         float reqRate = request.getSpeechRate() / 100f;
         // Pitch is taken only from the pitch slider of each language. The screen reader's own pitch request is ignored,
@@ -281,7 +318,7 @@ public class SwitcherService extends TextToSpeechService {
         double bellSec = 0;
         try {
             int bell = SoundDetector.bellFor(this, text);
-            if (bell >= 0 && !stopRequested) {
+            if (bell >= 0 && !stopped()) {
                 byte[] bp = SoundBank.pcm(bell);
                 if (!feed(callback, bp)) return;
                 bellSec = bp.length / 2.0 / Audio.OUT_RATE;
@@ -308,7 +345,8 @@ public class SwitcherService extends TextToSpeechService {
                     // that was being read, or the sentence before it.
                     List<String> texts = new ArrayList<>();
                     for (Piece pc : pieces) texts.add(pc.text);
-                    ResumeStore.Cut c = ResumeStore.cut(texts, startIdx, place.frac, Prefs.resumeBackMode(this));
+                    ResumeStore.Cut c = ResumeStore.cut(texts, startIdx, place.frac, Prefs.resumeBackMode(this),
+                            Prefs.resumeBackChars(this), Prefs.resumeBackWords(this));
                     startIdx = c.piece;
                     if (c.ch > 0) {
                         Piece p0 = pieces.get(startIdx);
@@ -318,6 +356,9 @@ public class SwitcherService extends TextToSpeechService {
                 }
                 DebugLog.add("resume: touch " + resumeTouches + ", reading from piece " + (startIdx + 1) + " of " + pieces.size()
                         + (baseFrac > 0f ? String.format(Locale.US, ", %.0f%% into it", baseFrac * 100f) : ""));
+            } else if (Prefs.resumeOn(this)) {
+                DebugLog.add("resume: this text has " + text.length() + " characters; only texts of more than "
+                        + Prefs.resumeMinChars(this) + " are remembered (change the limit in Settings)");
             }
         } catch (Throwable t) {
             resumeKey = null;
@@ -338,7 +379,7 @@ public class SwitcherService extends TextToSpeechService {
         double fedSec = bellSec;
         boolean aborted = false;
         try {
-            while (!stopRequested && (next < pieces.size() || !queue.isEmpty())) {
+            while (!stopped() && (next < pieces.size() || !queue.isEmpty())) {
                 while (queue.size() < LOOKAHEAD && next < pieces.size()) {
                     // One engine used for two languages (for example Urdu and Arabic voices of the same TTS app) may keep only one
                     // "current voice" for all its users. A piece of another language waits until the engine has finished the
@@ -355,7 +396,7 @@ public class SwitcherService extends TextToSpeechService {
                 Integer curIdx = idxQueue.poll();
                 if (job == null) break;
                 byte[] pcm = job.await(this);
-                if (stopRequested) { aborted = true; break; }
+                if (stopped()) { aborted = true; break; }
                 logPiece(curIdx, pieces, job, pcm);
                 if (pcm == null || pcm.length == 0) {
                     if (curIdx != null) pieceEnd[curIdx] = playheadEnd;
@@ -369,11 +410,11 @@ public class SwitcherService extends TextToSpeechService {
 
                 // Do not run far ahead of playback (very long texts must not fill memory).
                 double ahead = fedSec - (System.nanoTime() - t0) / 1e9;
-                while (ahead > MAX_AHEAD_SEC && !stopRequested) {
+                while (ahead > MAX_AHEAD_SEC && !stopped()) {
                     try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
                     ahead = fedSec - (System.nanoTime() - t0) / 1e9;
                 }
-                if (stopRequested) { aborted = true; break; }
+                if (stopped()) { aborted = true; break; }
 
                 // A very short first sound (a letter name, one word) can be lost while the player wakes up: a little silence first.
                 if (firstFedNs == 0 && bellSec == 0 && pcm.length / 2.0 / Audio.OUT_RATE < SHORT_FIRST_SEC) {
@@ -405,20 +446,20 @@ public class SwitcherService extends TextToSpeechService {
         } finally {
             boolean pending = !queue.isEmpty();
             for (EngineHub.Job j : queue) j.cancel();
-            if (aborted || stopRequested || pending) hub.stopAll();
+            if (aborted || stopped() || pending) hub.stopAll();
         }
         // "Continue reading": the call is kept open until the audio is nearly finished. While it is open, the system tells
         // this service the moment the screen reader cuts the speech (onStop), so the place is known exactly. If it returned
         // at once, a later cut could not be seen. The last 0.7 s are not held, so the next text can be prepared in time.
-        if (resumeKey != null && !aborted && !stopRequested && playheadEnd > 0) {
+        if (resumeKey != null && !aborted && !stopped() && playheadEnd > 0) {
             long holdUntil = playheadEnd - TAIL_HOLD_NS;
-            while (!stopRequested && ResumeStore.now() < holdUntil) {
+            while (!stopped() && ResumeStore.now() < holdUntil) {
                 try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
             }
         }
         if (resumeKey != null) {
             try {
-                boolean interrupted = aborted || stopRequested;
+                boolean interrupted = aborted || stopped();
                 long stopN = interrupted ? (stopNanos != 0 ? stopNanos : ResumeStore.now()) : 0;
                 if (interrupted || playheadEnd > ResumeStore.now()) {
                     // every touch is counted (also a quick one, before anything was heard), so Auto start works with fast swipes
@@ -426,7 +467,7 @@ public class SwitcherService extends TextToSpeechService {
                 }
             } catch (Throwable ignored) { }
         }
-        if (!aborted && !stopRequested) callback.done();
+        if (!aborted && !stopped()) callback.done();
     }
 
     /**
@@ -509,10 +550,10 @@ public class SwitcherService extends TextToSpeechService {
     /** Waits up to maxMs for the stop request of the screen reader; true if it came. */
     private boolean waitForStop(long maxMs) {
         long end = System.currentTimeMillis() + maxMs;
-        while (!stopRequested && System.currentTimeMillis() < end) {
+        while (!stopped() && System.currentTimeMillis() < end) {
             try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
-        return stopRequested;
+        return stopped();
     }
 
     private static boolean feed(SynthesisCallback cb, byte[] pcm) {
