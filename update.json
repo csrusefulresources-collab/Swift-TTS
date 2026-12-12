@@ -1,4 +1,4 @@
 {
-  "versionName": "v1.0",
-  "whatsNew": "First release"
+  "versionName": "v1.1",
+  "whatsNew": "## What's New in SwiftTTS v1.1 (Urdu & Arabic Routing)\n\n* **Built-In Urdu Word Library (6,832 Words):** Added a normalized library of **6,832 Urdu words** (covering pronouns, particles, numbers, relations, body, nature, emotions, poetry, izafat forms, and ~290 common verb forms) so diacritic-heavy or mixed Urdu phrases like **دِل**, **دُکھی**, **تُم**, **فرمانِ مصطفیٰ**, and **میرا دِل بہت دُکھی ہے** route cleanly to Urdu.\n* **Urdu-First Letter & Rule Priority:** Reordered word routing so **Word Voice Rules** and **Urdu-specific letters** (`پ ٹ چ ڈ ڑ ژ گ ں ے`) take precedence over simple single-diacritic checks, followed by the **6,832-word Urdu library**.\n* **Reduced Single-Diacritic False Arabic Triggers:** A single zer or pesh alone no longer forces words into Arabic; diacritic-based Arabic routing now requires two or more diacritics or a single diacritic on words with `\"ال\"`, while keeping Arabic-only letters, Quranic\/Indo-Pak script text, and Arabic context intact.\n* **Smart Urdu Handling Toggle:** Added a **Smart Urdu handling** option in **Settings** (enabled by default) to switch this behavior on or off as needed."
 }
